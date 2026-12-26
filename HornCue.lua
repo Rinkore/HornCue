@@ -1,4 +1,4 @@
--- Hunting Horn Perfect Performance Visual Aid 1.7.0 | Monster Hunter Wilds, REFramework
+-- Hunting Horn Perfect Performance Visual Aid 1.7.2 | Monster Hunter Wilds, REFramework
 -- 狩猎笛完美演奏视觉辅助
 -- Read-only sampling. No hooks, input, offsets or parameter edits.
 -- 两条白圈标出提示区间，青圈从内向外穿过。集中音击每个青圈对应一个音符。
@@ -100,6 +100,10 @@ local preparation = {
     cMStart2=true, cMStart3=true,
     cJumpMStart=true, cJumpM_StartLand=true,
 }
+-- Special draw actions can own the whole wind-up, up to cMWait/cMMove.
+-- Plain cWpOn, cWpMoveOn and cWpStepOn are not performances.
+local drawStarts={cWpSpOn=true,cWpMoveSpOn=true,cWpStepSpOn=true}
+for name in pairs(drawStarts) do preparation[name]=true end
 local songs = {cMWait=true,cMMove=true}
 -- Some builds may expose a typed direction field on the action. Only
 -- accept an unambiguous instance field with the exact Wp05 enum type.
@@ -164,7 +168,7 @@ local function sampleMotion(hunter,s)
     else
         s.key=s.action.."/"..bank.."/"..mot
     end
-    if s.song and not s.last then
+    if (s.song or drawStarts[s.action]) and not s.last then
         local ok,last=pcall(layer.call,layer,"get_EndFrame")
         if ok and finite(last) and last>0 and last<1000 then s.last=last end
     end
@@ -326,19 +330,17 @@ end
 -- Motion paths are scoped by action and bank, not just by a motion ID.
 -- Numeric entries are time from clip frame zero to the loop, in seconds.
 local TO_LOOP={
-    -- Right and left reach MWait directly without a second motion.
-    -- End time from frame zero = observed duration + starting frame / 60.
-    ["cMStart1/20/275"]=2.81647,
-    ["cMStart1/20/276"]=2.81602,
-    ["cMStart1/20/316"]=1.654,
-    ["cMStart1/20/316/20/263"]=0.408,
     ["cMStart1/20/277/20/261"]=0.657,
     ["cMStart1FrontOnly/20/267/20/261"]=0.661,
-    -- Both forward action classes can enter this motion sequence.
-    ["cMStart1/20/304/20/278"]=1.823,
     ["cMStart1/20/304/20/278/20/262"]=0.57136,
-    ["cMStart1FrontOnly/20/304/20/278"]=1.823,
     ["cMStart1FrontOnly/20/304/20/278/20/262"]=0.573,
+}
+-- Drawing the horn can prepend a blend or skip straight to the last clip.
+-- Only bank 20 ground starts share these offsets. Keep the full path and
+-- direction for calibration even when the beginning was missed.
+local GROUND_TO_LOOP={
+    [261]=0.659, [262]=0.572, [263]=0.408,
+    [275]=2.81647, [276]=2.81602, [278]=1.823, [316]=1.654,
 }
 local LEAD_IN=0.034
 -- Performance Beat has separate WP05 motion families. The motion tracks
@@ -361,6 +363,8 @@ local function newSong(s,now)
     end
     run={startAction=s.action,song=true,start=now,band=makeBand(false,stage==2 and POST_HIT_LEAD or nil),
          stage=stage,index=ordinal,segments={}}
+    run.drawStart=drawStarts[s.action] or (s.prep and s.action:find("FrontOnly$")~=nil)
+    run.band.fromSheath=drawStarts[s.action]
     if s.prep and s.stock and s.stock>0 then run.initialStock=s.stock end
 end
 
@@ -452,35 +456,60 @@ local function trackSegment(b,s,now)
         if not clip or clip.action~=s.action then b.path=s.key
         else b.path=b.path.."/"..s.bank.."/"..s.mot end
         clip={motion=s.key,action=s.action,path=b.path,first=now}
+        if s.bank==20 and (drawStarts[s.action] or s.action:find("^cMStart")) then
+            clip.seed=TO_LOOP[b.path] or GROUND_TO_LOOP[s.mot]
+            clip.terminal=s.mot==261 or s.mot==262 or s.mot==263
+            if s.mot==267 or s.mot==268 then b.drawStart=true end
+            -- Some variants use a different ID for the transition clip.
+            -- Only use known tail lengths after an observed draw swing.
+            if drawStarts[s.action] and not clip.seed and #b.segments>0 and now-b.start>.45
+               and (s.last==39 or s.last==34 or s.last==24) then
+                clip.seed,clip.terminal=(s.last+.5)/60,true
+            end
+        end
         b.segments[#b.segments+1]=clip
     end
     clip.frame,clip.at=s.frame,now
     if not clip.tag or changedDir then clip.tag=clip.path.."/"..(b.dir or "X") end
     return clip
 end
-local function learnSegments(b,now)
+local function learnSegments(b,s,now)
+    -- A slow render tick can first see the draw several frames into the
+    -- loop. Do not bake that delay into the next draw's calibration.
+    local phase=drawStarts[b.startAction] and phaseFor(s)
+    if phase and s.frame and s.frame>phase and s.frame<=phase+3 then
+        now=now-(s.frame-phase)/60
+    end
     for _,c in ipairs(b.segments) do
         -- Only use samples collected close to a real loop. Ignores long
         -- introductory swings, abandoned actions and single-frame blends.
         local remaining=now-c.at
         local estimate=c.frame/60+remaining
-        local seed=TO_LOOP[c.path]
+        local seed=c.seed
         if c.at-c.first>=0.045 and remaining>=0 and remaining<=SWING_LEAD
            and #c.tag<=96 and (not seed or math.abs(seed-estimate)<0.075) then
             remember(c.tag,estimate)
         end
     end
 end
+-- If the launch was missed, shorten only this melody's approach. Keep
+-- the same pixels/second and the original input window without backdating.
+local function lateSwing(b,now,remaining)
+    b.normalBand=b.normalBand or b.band
+    b.band=makeBand(false,remaining)
+    b.band.fromSheath=b.normalBand.fromSheath
+    b.growAt,b.flight=now,now+remaining
+end
 local function planSwing(b,s,clip,now)
     local lead=max(b.band.lead,TRAVEL-b.band.a)+LEAD_IN
     if beats[s.action] then return prepareBeat(b,s,now,lead) end
-    if not clip or now-b.start<0.075 then return false end
+    if not clip or (not clip.terminal and now-b.start<0.075) then return false end
     -- Prioritize a calibration of the same recorded variant. Never reuse
     -- the total duration of a previous performance as a countdown.
     local key,path=clip.tag,clip.path
     local localHint=profiles[key] and profiles[key].target
     local saved=cfg.frameHints[key]
-    local seed=TO_LOOP[path]
+    local seed=clip.seed
     local offset=localHint or (saved and saved/1000)
     if not offset or (seed and math.abs(seed-offset)>0.075) then offset=seed end
     if not offset then
@@ -498,6 +527,8 @@ local function planSwing(b,s,clip,now)
     if eta<=SWING_LEAD+LEAD_IN and eta>=SWING_LEAD-LEAD_IN then
         b.growAt=now+max(0,eta-SWING_LEAD)
         b.flight=b.growAt+SWING_LEAD
+    elseif eta>0 and eta<SWING_LEAD and (clip.terminal or b.drawStart) then
+        lateSwing(b,now,eta)
     end
     return eta<=lead
 end
@@ -628,8 +659,17 @@ local function continuations(b,s,old,now,rings,lit)
     return rings,lit
 end
 
+-- If only the very first loop sample was available, require a known
+-- first-melody entry frame. Loading mid-loop must not invent a wind-up.
+local function firstLoopEntry(s)
+    if s.count~=1 or not s.last or not s.frame or s.bank~=20 then return false end
+    if s.action=="cMMove" and s.mot==272 then return s.frame<=3 end
+    local phase=phaseFor(s)
+    return phase and math.abs(s.frame-phase)<=3
+end
 local function encore(s,old,now)
     if not run or not run.song or (s.prep and run.entered) or
+       (drawStarts[s.action] and not drawStarts[run.startAction]) or
        (beats[s.action] and old and old.action~=s.action and run.startAction~=s.action) then
         newSong(s,now)
     end
@@ -650,8 +690,13 @@ local function encore(s,old,now)
             b.entered=now
             if not enterPhase(b,s,now) then
                 b.anchor=now
+                if b.stage==1 and not b.flight and
+                   ((b.drawStart and old and old.prep) or firstLoopEntry(s)) then
+                    b.band.fromSheath=true
+                    lateSwing(b,now,0)
+                end
                 b.flight=b.flight or now
-                if old and old.prep and b.stage==1 then learnSegments(b,now) end
+                if old and old.prep and b.stage==1 then learnSegments(b,s,now) end
             end
         end
         if b.phase and not b.anchor then
@@ -662,12 +707,20 @@ local function encore(s,old,now)
         if b.anchor and not b.queue then startQueue(b,s,b.anchor) end
     else return end
 
+    -- A render gap can straddle a scheduled launch. Show the center on
+    -- the first successful paint, then never rewind a visible circle.
+    if b.stage==1 and b.growAt and not b.growthShown and
+       (b.restarting or now-b.growAt>LEAD_IN) and (now<b.flight or now==b.entered) then
+        lateSwing(b,now,max(0,b.flight-now))
+        b.restarting=true
+    end
     -- One fixed growth rate. Only a real handoff to the relevant melody
     -- can arm the band's highlight. Never count the tail of the preceding
     -- strike as an additional melody.
     local age=now-(b.phase and b.anchor or b.flight)
     local active=b.anchor~=nil and age+1e-7>=b.band.a and age<=b.band.z+1e-7
     if age>b.band.z+1e-7 and (not b.phase or b.anchor) then
+        if b.normalBand then b.band,b.normalBand=b.normalBand,nil end
         return continuations(b,s,old,now,nil,false)
     end
     local rings=emptyRings()
@@ -796,7 +849,9 @@ local function drawCue(rings,lit,band)
     local a,z=r*band.inner,r*band.outer
     local thin=max(0.9,min(1.6*u,(z-a)*0.25))
     if list and z-a>1 then
-        list:add_circle(center,(a+z)/2,color(mint,lit and 98 or 22),clamp(floor(z*1.4+0.5),24,180),z-a)
+        -- A full-size mint annulus must not precede the approaching circle.
+        local tint=band.fromSheath and not lit and white or mint
+        list:add_circle(center,(a+z)/2,color(tint,lit and 98 or 22),clamp(floor(z*1.4+0.5),24,180),z-a)
     end
     stroke(list,u,a,white,thin)
     stroke(list,u,z,white,thin)
@@ -838,7 +893,10 @@ local function frame()
     end
     if previewAt then stopPreview() end
     local progress,lit=update(s,now)
-    if progress and run and paint(progress,lit,run.band) then run.shown=true end
+    if progress and run and paint(progress,lit,run.band) then
+        run.shown=true
+        if progress[1] or run.restarting then run.growthShown=true end
+    end
 end
 re.on_frame(frame)
 
@@ -915,7 +973,7 @@ local function control(k,label)
 end
 local function menu()
     local title=tr("狩猎笛完美演奏视觉辅助","Hunting Horn Perfect Performance Visual Aid")
-    if not imgui.tree_node(title.."  1.7.0###HornCueMain") then stopPreview() return end
+    if not imgui.tree_node(title.."  1.7.2###HornCueMain") then stopPreview() return end
     control("chinese",tr("中文","Chinese").."###HornCueLanguage")
     imgui.same_line()
     control("enabled",tr("启用圆环","Enable rings"))

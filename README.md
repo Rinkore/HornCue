@@ -1,12 +1,14 @@
-# Hunting Horn Perfect Performance Visual Aid 1.7.0
+# Hunting Horn Perfect Performance Visual Aid 1.7.2
 
 **狩猎笛完美演奏视觉辅助** · 《怪物猎人：荒野》PC 版 · REFramework Lua
 
 青圈从圆心向外扩大。青圈进入两条白圈之间、区域亮起时按键。脚本只读取本地猎人的状态并绘制提示，实际判定由游戏决定。
 
+**1.7.2 补上收刀状态直接演奏的起手识别。** 从收刀状态直接按演奏时，先显示白色边界，青圈从圆心向外扩。高亮前的区间底色改为淡白色，避免青圈还没起步时先出现一整圈青色。若到演奏循环第一拍才识别到动作，白圈会临时内移，下一首恢复原有大小。个人设置不变。
+
 ## 安装和升级
 
-1. 退出游戏。已有 REFramework 时，将安装包 `HornCue-1.7.0.zip` 解压到游戏根目录，合并 `reframework` 文件夹。
+1. 退出游戏。已有 REFramework 时，将安装包 `HornCue-1.7.2.zip` 解压到游戏根目录，合并 `reframework` 文件夹。
 2. 使用源码包时，只需把其中的 `HornCue.lua` 复制到 `MonsterHunterWilds\reframework\autorun\`。两种安装方式选一种，覆盖旧版同名文件，只保留一个自动加载的副本。
 3. 按 **Insert → Script Generated UI → Hunting Horn Perfect Performance Visual Aid**。默认英文，勾选 **Chinese** 后标题和设置项切换为中文。已有语言、位置、大小、区间和校准设置会沿用。
 
@@ -33,6 +35,7 @@
 
 | 现象 | 优先检查 | 相关函数 |
 | --- | --- | --- |
+| 收刀直接演奏时青圈一出现就很大 | 核对菜单版本为 1.7.2，检查起手类 `cWpSpOn`、`cWpMoveSpOn`、`cWpStepSpOn` 和动画库 20 的动作序列。区分青色高亮区和移动青圈。仅在循环中途加载脚本时仍可能只亮区间 | `drawStarts`、`trackSegment`、`planSwing`、`firstLoopEntry` |
 | 某个方向的普通演奏漏圈或起圈太早 | 方向、动画库、动作编号序列、当前帧。未知路径第一次可能只亮区间，完成一次有效演奏后才有校准值 | `trackSegment`、`learnSegments`、`planSwing` |
 | 第二次奏击不准 | 进入循环时的帧位、是否已回绕、参考拍。动画 270 可能从约 71.7 帧接入，需要先回绕再到约 34.7 帧 | `enterPhase`、`trackPhase`、`LOOP_PHASE` |
 | 连续演奏漏第二首或多出一首 | 已演奏数、可用旋律、库存、动作回绕和队列上限 | `startQueue`、`observeQueue`、`continuations` |
@@ -118,7 +121,7 @@ if capture then
     if imgui.button("Stop and save") then
         capture.stopped = true
         local ok, result = pcall(json.dump_file, "HornCue-Debug.json",
-            {version="1.7.0-dev", samples=capture.rows})
+            {version="1.7.2-dev", samples=capture.rows})
         if ok and result ~= false then
             captureMessage = "Saved to reframework/data/HornCue-Debug.json"
             capture = nil
@@ -148,4 +151,4 @@ if captureMessage then imgui.text(captureMessage) end
 
 ## 验证范围
 
-使用 Lua 5.3、5.4 对照旧版做过离线回放，覆盖不同方向、连续旋律、第二次奏击、后续迭加、集中音击和中断。模拟数据可以验证脚本逻辑和绘图一致性，不能直接给出游戏内帧率或完美命中率。
+Lua 5.3、5.4 离线回放覆盖 30 至 240 FPS 下的不同方向、连续旋律、第二次奏击、后续迭加、集中音击和中断。收刀直接演奏使用模拟动作序列，检查首个青色绘制指令的半径、后续速度、首次高亮时间以及普通拔刀是否误触发。未在游戏内实测。
